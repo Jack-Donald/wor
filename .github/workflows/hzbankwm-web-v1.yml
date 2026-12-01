@@ -1,0 +1,139 @@
+name: collector-hzbankwm
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        type: choice
+        default: collect
+        options:
+          - collect
+          - catalog
+          - evaluate
+      write:
+        type: boolean
+        default: false
+      evaluate_share_codes:
+        type: string
+        required: false
+  schedule:
+    - cron: '27 14 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collector-hzbankwm
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - env:
+          EVALUATE_SHARE_CODES: ${{ inputs.evaluate_share_codes }}
+          COLLECTOR_HTTPS_BEARER: ${{ secrets.COLLECTOR_HTTPS_BEARER }}
+          COLLECTOR_HTTPS_API_KEY: ${{ secrets.COLLECTOR_HTTPS_API_KEY }}
+          COLLECTOR_HTTPS_SCHEMA: wo_rpc
+          P4_HTTPS_BEARER: ${{ secrets.COLLECTOR_HTTPS_BEARER }}
+          P4_HTTPS_API_KEY: ${{ secrets.COLLECTOR_HTTPS_API_KEY }}
+          P4_HTTPS_SCHEMA: wo_rpc
+        run: |
+          set -euo pipefail
+          export WO_COLLECT_DEADLINE_EPOCH_MS="$(( $(date +%s) * 1000 + 110 * 60 * 1000 ))"
+          export WO_P4_COLLECT_DEADLINE_EPOCH_MS="$WO_COLLECT_DEADLINE_EPOCH_MS"
+          if [ "${{ github.event_name }}" = 'schedule' ]; then
+            COMMAND='collect'
+            VERDICT="$(node -e '
+              const fs = require("node:fs")
+              function verdict() {
+                const sp = process.argv[1]
+                const rp = process.argv[2]
+                const id = "hzbankwm-web-v1"
+                if (!fs.existsSync(sp)) {
+                  return "SKIP " + id + ":missing"
+                }
+                let s
+                try { s = JSON.parse(fs.readFileSync(sp, "utf8")) } catch (e) {
+                  return "SKIP " + id + ":invalid_json"
+                }
+                if (s === null || typeof s !== "object" || s.enabled !== true) {
+                  return "SKIP " + id + ":disabled"
+                }
+                const m = s.mode
+                if (m !== "write" && m !== "local-only") {
+                  return "ERROR " + id + ":invalid_schedule_mode:" + JSON.stringify(m)
+                }
+                if (m === "write") {
+                  let r
+                  try { r = JSON.parse(fs.readFileSync(rp, "utf8")) } catch (e) {
+                    return "ERROR " + id + ":invalid_run_config"
+                  }
+                  const t = r && r.target && r.target.type
+                  if (t === "https") {
+                    if (!process.env.P4_HTTPS_BEARER) {
+                      return "ERROR " + id + ":missing_P4_HTTPS_BEARER:no_fallback"
+                    }
+                    if (!process.env.P4_HTTPS_API_KEY) {
+                      return "ERROR " + id + ":missing_P4_HTTPS_API_KEY:no_fallback"
+                    }
+                  } else if (t !== "psql") {
+                    return "ERROR " + id + ":invalid_target_type:" + JSON.stringify(t)
+                  }
+                }
+                return "MODE " + (m === "write" ? "--write" : "--local-only")
+              }
+              console.log(verdict())
+            ' "$GITHUB_WORKSPACE/config/hzbankwm-web-v1.schedule.json" "$GITHUB_WORKSPACE/config/hzbankwm-web-v1.run.json")"
+            case "$VERDICT" in
+              'MODE --write')
+                MODE='--write'
+                ;;
+              'MODE --local-only')
+                MODE='--local-only'
+                ;;
+              SKIP*)
+                printf '%s\n' "$VERDICT"
+                exit 0
+                ;;
+              *)
+                printf '%s\n' "$VERDICT" >&2
+                exit 1
+                ;;
+            esac
+          else
+            COMMAND="${{ inputs.command }}"
+            MODE='--local-only'
+            if [ "${{ inputs.write }}" = 'true' ] && [ "$COMMAND" = 'collect' ]; then
+              MODE='--write'
+            fi
+          fi
+          case "$COMMAND" in
+            collect)
+              node dist/hzbankwm-web-v1/orchestrator.mjs collect \
+                --config "$GITHUB_WORKSPACE/config/hzbankwm-web-v1.run.json" --mode daily "$MODE"
+              ;;
+            catalog)
+              node dist/hzbankwm-web-v1/orchestrator.mjs catalog \
+                --config "$GITHUB_WORKSPACE/config/hzbankwm-web-v1.run.json" --preview
+              ;;
+            evaluate)
+              node dist/hzbankwm-web-v1/orchestrator.mjs evaluate \
+                --config "$GITHUB_WORKSPACE/config/hzbankwm-web-v1.run.json" --share-codes "$EVALUATE_SHARE_CODES" --preview
+              ;;
+            *)
+              echo "unsupported_command:$COMMAND:${{ github.event_name }}" >&2
+              exit 1
+              ;;
+          esac
