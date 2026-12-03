@@ -3,8 +3,9 @@
   "algorithmVersion": "wo-return-v1",
   "hot": {
     "months": 3,
-    "threshold": "2",
-    "newShares": true
+    "threshold": "5",
+    "newShares": true,
+    "freshDays": 15
   },
   "catalog": {
     "currency": "CNY",
