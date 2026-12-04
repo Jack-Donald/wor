@@ -21,7 +21,7 @@
     "timeoutMs": 30000,
     "responseCapBytes": 2097152,
     "mainRoundImmediateRetries": 0,
-    "finalRoundMax": 1,
+    "finalRoundMax": 2,
     "politenessMinMs": 1800,
     "politenessMaxMs": 3200,
     "siteRequiredIntervalMs": null
